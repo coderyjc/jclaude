@@ -24,47 +24,72 @@ import java.util.List;
  * 被拒绝的调用不会真正执行，拒绝原因作为 tool_result 回给模型。
  *
  * s04 Hook 扩展机制：在工具执行前后和停止时插入审计、日志等扩展能力。
+ *
+ * s06 新增 maxTurns，让父 Agent 和子 Agent 可以使用不同的循环上限。
  */
-
 public class AgentLoop {
 
     private static final int DEFAULT_MAX_TURNS = 20;
 
     private final LlmClient llmClient;
+
     private final ToolRegistry toolRegistry;
+
     private final AgentLoopListener listener;
+
     private final PermissionManager permissionManager;
+
     private final HookManager hookManager;
 
-    // S01
+    private final int maxTurns;
+
+    public AgentLoop(LlmClient llmClient, List<Tool> tools) {
+        this(llmClient, tools, new AgentLoopListener() {
+        }, null);
+    }
+
     public AgentLoop(LlmClient llmClient, List<Tool> tools, AgentLoopListener listener) {
-        this(llmClient, toRegistry(tools), listener, null, null);
+        this(llmClient, tools, listener, null);
     }
 
-    // S02
+    public AgentLoop(LlmClient llmClient, List<Tool> tools, AgentLoopListener listener,
+                     PermissionManager permissionManager) {
+        this(llmClient, toRegistry(tools), listener, permissionManager, null, DEFAULT_MAX_TURNS);
+    }
+
+    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry) {
+        this(llmClient, toolRegistry, new AgentLoopListener() {
+        }, (PermissionManager) null);
+    }
+
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener) {
-        this(llmClient, toolRegistry, listener, null, null);
+        this(llmClient, toolRegistry, listener, (PermissionManager) null);
     }
 
-    // S03
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
                      PermissionManager permissionManager) {
-        this(llmClient, toolRegistry, listener, permissionManager, null);
+        this(llmClient, toolRegistry, listener, permissionManager, null, DEFAULT_MAX_TURNS);
     }
 
-    // S04
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
                      HookManager hookManager) {
-        this(llmClient, toolRegistry, listener, null, hookManager);
+        this(llmClient, toolRegistry, listener, null, hookManager, DEFAULT_MAX_TURNS);
     }
 
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
-                     PermissionManager permissionManager, HookManager hookManager) {
+                     int maxTurns) {
+        // 子 Agent 可以使用不同的轮数上限，但默认仍保持 20。
+        this(llmClient, toolRegistry, listener, null, null, maxTurns);
+    }
+
+    private AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
+                      PermissionManager permissionManager, HookManager hookManager, int maxTurns) {
         this.llmClient = llmClient;
         this.toolRegistry = toolRegistry;
         this.listener = listener;
         this.permissionManager = permissionManager;
         this.hookManager = hookManager;
+        this.maxTurns = maxTurns;
     }
 
     public AssistantMessage run(String prompt) {
@@ -74,7 +99,7 @@ public class AgentLoop {
     }
 
     public AssistantMessage run(List<Message> messages) {
-        for (int turn = 0; turn < DEFAULT_MAX_TURNS; turn++) {
+        for (int turn = 0; turn < maxTurns; turn++) {
             // 权限不改变模型调用协议；主循环仍然只把 history 和工具定义发给模型。
             AssistantMessage response = llmClient.chat(messages, toolDefinitions());
             listener.onAssistantMessage(response);
@@ -92,7 +117,7 @@ public class AgentLoop {
             messages.add(Message.toolResults(toolResults));
         }
 
-        throw new IllegalStateException("Agent loop reached max turns: " + DEFAULT_MAX_TURNS);
+        throw new IllegalStateException("Agent loop reached max turns: " + maxTurns);
     }
 
     private static ToolRegistry toRegistry(List<Tool> tools) {
@@ -153,7 +178,6 @@ public class AgentLoop {
         }
         return permissionManager.check(toolUse);
     }
-
 
     private HookDecision triggerPreToolUseHooks(ToolUseBlock toolUse) {
         if (hookManager == null) {
