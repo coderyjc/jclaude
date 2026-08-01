@@ -1,5 +1,9 @@
 package org.jclaude.core;
 
+import org.jclaude.hook.HookContext;
+import org.jclaude.hook.HookDecision;
+import org.jclaude.hook.HookEvent;
+import org.jclaude.hook.HookManager;
 import org.jclaude.llm.LlmClient;
 import org.jclaude.permission.PermissionDecision;
 import org.jclaude.permission.PermissionManager;
@@ -18,6 +22,8 @@ import java.util.List;
  *
  * s03 在执行工具前加了一道 PermissionManager 的门：
  * 被拒绝的调用不会真正执行，拒绝原因作为 tool_result 回给模型。
+ *
+ * s04 Hook 扩展机制：在工具执行前后和停止时插入审计、日志等扩展能力。
  */
 
 public class AgentLoop {
@@ -28,41 +34,37 @@ public class AgentLoop {
     private final ToolRegistry toolRegistry;
     private final AgentLoopListener listener;
     private final PermissionManager permissionManager;
-    private final int maxTurns;
+    private final HookManager hookManager;
 
-    public AgentLoop(LlmClient llmClient, List<Tool> tools) {
-        this(llmClient, tools, new AgentLoopListener() {});
-    }
-
+    // S01
     public AgentLoop(LlmClient llmClient, List<Tool> tools, AgentLoopListener listener) {
-        this(llmClient, toRegistry(tools), listener, null, DEFAULT_MAX_TURNS);
+        this(llmClient, toRegistry(tools), listener, null, null);
     }
 
-    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry) {
-        this(llmClient, toolRegistry, new AgentLoopListener() {}, null, DEFAULT_MAX_TURNS);
-    }
-
+    // S02
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener) {
-        this(llmClient, toolRegistry, listener, null, DEFAULT_MAX_TURNS);
+        this(llmClient, toolRegistry, listener, null, null);
     }
 
+    // S03
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
                      PermissionManager permissionManager) {
-        this(llmClient, toolRegistry, listener, permissionManager, DEFAULT_MAX_TURNS);
+        this(llmClient, toolRegistry, listener, permissionManager, null);
+    }
+
+    // S04
+    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
+                     HookManager hookManager) {
+        this(llmClient, toolRegistry, listener, null, hookManager);
     }
 
     public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
-                     int maxTurns) {
-        this(llmClient, toolRegistry, listener, null, maxTurns);
-    }
-
-    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
-                     PermissionManager permissionManager, int maxTurns) {
+                     PermissionManager permissionManager, HookManager hookManager) {
         this.llmClient = llmClient;
         this.toolRegistry = toolRegistry;
         this.listener = listener;
         this.permissionManager = permissionManager;
-        this.maxTurns = maxTurns;
+        this.hookManager = hookManager;
     }
 
     public AssistantMessage run(String prompt) {
@@ -72,21 +74,25 @@ public class AgentLoop {
     }
 
     public AssistantMessage run(List<Message> messages) {
-        for (int turn = 0; turn < maxTurns; turn++) {
+        for (int turn = 0; turn < DEFAULT_MAX_TURNS; turn++) {
+            // 权限不改变模型调用协议；主循环仍然只把 history 和工具定义发给模型。
             AssistantMessage response = llmClient.chat(messages, toolDefinitions());
             listener.onAssistantMessage(response);
+            // assistant 消息写回 history，下一轮模型才能看到自己刚才的 tool_use。
             messages.add(Message.assistant(response.getContent()));
 
             List<ToolResultBlock> toolResults = executeToolUses(response);
             if (!"tool_use".equals(response.getStopReason()) || toolResults.isEmpty()) {
+                triggerStopHooks(messages);
                 listener.onStop(response);
                 return response;
             }
 
+            // tool_result 以 user role 回传，这是 Anthropic Messages 工具协议的要求。
             messages.add(Message.toolResults(toolResults));
         }
 
-        throw new IllegalStateException("Agent loop reached max turns: " + maxTurns);
+        throw new IllegalStateException("Agent loop reached max turns: " + DEFAULT_MAX_TURNS);
     }
 
     private static ToolRegistry toRegistry(List<Tool> tools) {
@@ -116,8 +122,16 @@ public class AgentLoop {
                     results.add(new ToolResultBlock(toolUse.getId(), decision.getMessage()));
                     continue;
                 }
+                // PreToolUse 位于工具真正执行前，可以阻断本次工具调用。
+                HookDecision hookDecision = triggerPreToolUseHooks(toolUse);
+                if (hookDecision.isBlocked()) {
+                    results.add(new ToolResultBlock(toolUse.getId(), hookDecision.getMessage()));
+                    continue;
+                }
                 ToolResult result = executeTool(toolUse);
                 listener.afterToolUse(toolUse, result);
+                // PostToolUse 位于工具执行后，适合记录日志或检查输出。
+                triggerPostToolUseHooks(toolUse, result);
                 results.add(new ToolResultBlock(toolUse.getId(), result.getContent()));
             }
         }
@@ -140,4 +154,33 @@ public class AgentLoop {
         return permissionManager.check(toolUse);
     }
 
+
+    private HookDecision triggerPreToolUseHooks(ToolUseBlock toolUse) {
+        if (hookManager == null) {
+            return HookDecision.pass();
+        }
+        HookContext context = new HookContext(HookEvent.PRE_TOOL_USE);
+        context.setToolUse(toolUse);
+        return hookManager.trigger(HookEvent.PRE_TOOL_USE, context);
+    }
+
+    private void triggerPostToolUseHooks(ToolUseBlock toolUse, ToolResult result) {
+        if (hookManager == null) {
+            return;
+        }
+        HookContext context = new HookContext(HookEvent.POST_TOOL_USE);
+        context.setToolUse(toolUse);
+        context.setToolResult(result);
+        hookManager.trigger(HookEvent.POST_TOOL_USE, context);
+    }
+
+    private void triggerStopHooks(List<Message> messages) {
+        if (hookManager == null) {
+            return;
+        }
+        // Stop 位于循环结束时，适合做会话级统计。
+        HookContext context = new HookContext(HookEvent.STOP);
+        context.setMessages(messages);
+        hookManager.trigger(HookEvent.STOP, context);
+    }
 }
