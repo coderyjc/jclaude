@@ -1,15 +1,13 @@
 package org.jclaude.core;
 
-import lombok.AllArgsConstructor;
 import org.jclaude.llm.LlmClient;
 import org.jclaude.tool.Tool;
 import org.jclaude.tool.ToolDefinition;
+import org.jclaude.tool.ToolRegistry;
 import org.jclaude.tool.ToolResult;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /**
  * s01 的最小 Agent 循环。
@@ -18,24 +16,35 @@ import java.util.Map;
  */
 public class AgentLoop {
 
+    private static final int DEFAULT_MAX_TURNS = 20;
+
     private final LlmClient llmClient;
-
-    private final Map<String, Tool> tools = new LinkedHashMap<>();
-
+    private final ToolRegistry toolRegistry;
     private final AgentLoopListener listener;
+    private final int maxTurns;
 
     public AgentLoop(LlmClient llmClient, List<Tool> tools) {
-        this(llmClient, tools, new AgentLoopListener() {
-        });
+        this(llmClient, tools, new AgentLoopListener() {});
     }
 
     public AgentLoop(LlmClient llmClient, List<Tool> tools, AgentLoopListener listener) {
+        this(llmClient, toRegistry(tools), listener, DEFAULT_MAX_TURNS);
+    }
+
+    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry) {
+        this(llmClient, toolRegistry, new AgentLoopListener() {}, DEFAULT_MAX_TURNS);
+    }
+
+    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener) {
+        this(llmClient, toolRegistry, listener, DEFAULT_MAX_TURNS);
+    }
+
+    public AgentLoop(LlmClient llmClient, ToolRegistry toolRegistry, AgentLoopListener listener,
+                     int maxTurns) {
         this.llmClient = llmClient;
+        this.toolRegistry = toolRegistry;
         this.listener = listener;
-        for (Tool tool : tools) {
-            // s01 先把工具直接放进 Map；s02 会把这段提取成 ToolRegistry。
-            this.tools.put(tool.getDefinition().getName(), tool);
-        }
+        this.maxTurns = maxTurns;
     }
 
     public AssistantMessage run(String prompt) {
@@ -45,38 +54,35 @@ public class AgentLoop {
     }
 
     public AssistantMessage run(List<Message> messages) {
-        for (int turn = 0; turn < 20; turn++) {
-            // 一轮 Agent 循环：LLM -> tool_use -> tool_result -> 下一轮 LLM。
+        for (int turn = 0; turn < maxTurns; turn++) {
             AssistantMessage response = llmClient.chat(messages, toolDefinitions());
             listener.onAssistantMessage(response);
-            // assistant 消息必须写回 history，否则下一轮模型不知道自己刚才请求了哪个工具。
             messages.add(Message.assistant(response.getContent()));
 
-            // 调用工具函数
             List<ToolResultBlock> toolResults = executeToolUses(response);
             if (!"tool_use".equals(response.getStopReason()) || toolResults.isEmpty()) {
                 listener.onStop(response);
                 return response;
             }
 
-            // tool_result 以 user role 回传，这是 Anthropic Messages 工具协议的要求。
             messages.add(Message.toolResults(toolResults));
         }
 
-        throw new IllegalStateException("Agent loop reached max turns");
+        throw new IllegalStateException("Agent loop reached max turns: " + maxTurns);
+    }
+
+    private static ToolRegistry toRegistry(List<Tool> tools) {
+        ToolRegistry registry = new ToolRegistry();
+        for (Tool tool : tools) {
+            registry.register(tool);
+        }
+        return registry;
     }
 
     private List<ToolDefinition> toolDefinitions() {
-        List<ToolDefinition> definitions = new ArrayList<>();
-        for (Tool tool : tools.values()) {
-            definitions.add(tool.getDefinition());
-        }
-        return definitions;
+        return toolRegistry.definitions();
     }
 
-    /**
-     * 执行 assistant 消息中的所有 tool_use，并把结果转成 tool_result block。
-     */
     private List<ToolResultBlock> executeToolUses(AssistantMessage response) {
         List<ToolResultBlock> results = new ArrayList<>();
         for (ContentBlock block : response.getContent()) {
@@ -92,11 +98,10 @@ public class AgentLoop {
     }
 
     private ToolResult executeTool(ToolUseBlock toolUse) {
-        Tool tool = tools.get(toolUse.getName());
+        Tool tool = toolRegistry.find(toolUse.getName());
         if (tool == null) {
             return new ToolResult("Unknown tool: " + toolUse.getName());
         }
         return tool.execute(toolUse.getInput());
     }
-
 }
