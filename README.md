@@ -9,14 +9,6 @@
 https://github.com/DerekYRC/mini-claude-code
 
 ```bash
-git switch s01-agent-loop
-git switch s02-tool-dispatch
-git switch s03-permission
-git switch s04-hooks
-git switch s05-todo
-git switch s06-subagent
-git switch s07-skill-loading
-git switch s08-context-compact
 git switch s09-memory
 git switch s10-task-system
 git switch s11-background-tasks
