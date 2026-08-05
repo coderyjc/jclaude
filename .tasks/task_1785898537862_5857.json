@@ -1,0 +1,9 @@
+{
+	"blockedBy":[
+		"task_1785898525728_3145"
+	],
+	"description":"Implement REST API endpoints backed by the database schema.",
+	"id":"task_1785898537862_5857",
+	"status":"pending",
+	"subject":"create API endpoints"
+}

@@ -1,0 +1,9 @@
+{
+	"blockedBy":[
+		"task_1785898525728_3145"
+	],
+	"description":"Write documentation for the database schema and project usage.",
+	"id":"task_1785898537866_5796",
+	"status":"pending",
+	"subject":"write docs"
+}

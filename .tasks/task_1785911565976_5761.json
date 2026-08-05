@@ -1,0 +1,7 @@
+{
+	"blockedBy":[],
+	"description":"分别向 a.txt 和 b.txt 写入 helloworld 内容",
+	"id":"task_1785911565976_5761",
+	"status":"pending",
+	"subject":"向 a.txt 和 b.txt 写入 helloworld"
+}

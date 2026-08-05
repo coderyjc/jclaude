@@ -1,0 +1,7 @@
+{
+	"blockedBy":[],
+	"description":"删除 a.txt 和 b.txt 两个文件（完成写入后删除）",
+	"id":"task_1785911565976_6252",
+	"status":"pending",
+	"subject":"删除 a.txt 和 b.txt 这两个文件"
+}
