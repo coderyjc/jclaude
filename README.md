@@ -9,7 +9,6 @@
 https://github.com/DerekYRC/mini-claude-code
 
 ```bash
-git switch s10-task-system
 git switch s11-background-tasks
 git switch s12-cron-scheduler
 git switch s13-agent-teams
